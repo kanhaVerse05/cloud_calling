@@ -21,8 +21,10 @@ import { BusinessHoursModule } from './business-hours/business-hours.module';
 import { TelecomModule } from './telecom/telecom.module';
 import { AnalyticsModule } from './analytics/analytics.module';
 import { SystemSettingsModule } from './system-settings/system-settings.module';
+import { AppController } from './app.controller';
 
 @Module({
+  controllers: [AppController],
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
