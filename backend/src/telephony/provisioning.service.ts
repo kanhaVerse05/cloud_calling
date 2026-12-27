@@ -30,6 +30,17 @@ export class ProvisioningService {
     return val.replace(/[^a-zA-Z0-9._\-\s]/g, '');
   }
 
+  private safeWriteConfig(fileName: string, content: string): boolean {
+    try {
+      this.ensureDir();
+      fs.writeFileSync(path.join(this.configDir, fileName), content, 'utf8');
+      return true;
+    } catch (err) {
+      this.logger.warn(`Skipped writing ${fileName} (no writable Asterisk volume): ${(err as Error).message}`);
+      return false;
+    }
+  }
+
   async syncPjsipEndpoints(): Promise<{ count: number; reloaded: boolean }> {
     const endpoints = await this.prisma.sipEndpoint.findMany({
       include: { extension: true },
@@ -72,8 +83,7 @@ export class ProvisioningService {
       lines.push('');
     }
 
-    this.ensureDir();
-    fs.writeFileSync(path.join(this.configDir, 'pjsip_endpoints.conf'), lines.join('\n'), 'utf8');
+    this.safeWriteConfig('pjsip_endpoints.conf', lines.join('\n'));
     const reloaded = await this.ami.reloadModule('pjsip').catch(() => false);
     this.logger.log(`Synced ${endpoints.length} PJSIP endpoints (reloaded=${reloaded})`);
     return { count: endpoints.length, reloaded };
@@ -132,20 +142,14 @@ export class ProvisioningService {
       lines.push('');
     }
 
-    this.ensureDir();
-    fs.writeFileSync(path.join(this.configDir, 'queues_generated.conf'), lines.join('\n'), 'utf8');
+    this.safeWriteConfig('queues_generated.conf', lines.join('\n'));
     const reloaded = await this.ami.reloadModule('queues').catch(() => false);
     this.logger.log(`Synced ${queues.length} Asterisk queues (reloaded=${reloaded})`);
     return { count: queues.length, reloaded };
   }
 
   async writeIvrDialplan(compiledDialplan: string): Promise<{ reloaded: boolean }> {
-    this.ensureDir();
-    fs.writeFileSync(
-      path.join(this.configDir, 'extensions_ivr_generated.conf'),
-      compiledDialplan,
-      'utf8',
-    );
+    this.safeWriteConfig('extensions_ivr_generated.conf', compiledDialplan);
     const reloaded = await this.ami.reloadModule('dialplan').catch(() => false);
     return { reloaded };
   }
@@ -200,8 +204,7 @@ export class ProvisioningService {
       }
     }
 
-    this.ensureDir();
-    fs.writeFileSync(path.join(this.configDir, 'pjsip_trunks.conf'), lines.join('\n'), 'utf8');
+    this.safeWriteConfig('pjsip_trunks.conf', lines.join('\n'));
     const reloaded = await this.ami.reloadModule('pjsip').catch(() => false);
     return { count: trunks.length, reloaded };
   }

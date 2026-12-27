@@ -9,6 +9,7 @@ import {
   Body,
   UseGuards,
   BadRequestException,
+  ConflictException,
   NotFoundException,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -123,6 +124,34 @@ export class AgentsController {
       throw new BadRequestException('Extension number must be 3-6 digits');
     }
 
+    const cleanEmployeeId = body.employeeId.trim();
+    const cleanEmail = body.email.toLowerCase().trim();
+    const cleanExt = body.extensionNumber.trim();
+
+    const [existingEmp, existingEmail, existingExt] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { companyId_employeeId: { companyId: user.companyId, employeeId: cleanEmployeeId } },
+      }),
+      this.prisma.user.findUnique({
+        where: { companyId_email: { companyId: user.companyId, email: cleanEmail } },
+      }),
+      this.prisma.extension.findUnique({
+        where: { companyId_number: { companyId: user.companyId, number: cleanExt } },
+      }),
+    ]);
+
+    if (existingEmp) {
+      throw new ConflictException(
+        `Employee ID "${cleanEmployeeId}" already exists. Use a unique ID (e.g. EMP106).`,
+      );
+    }
+    if (existingEmail) {
+      throw new ConflictException(`Email "${cleanEmail}" is already registered in this company.`);
+    }
+    if (existingExt) {
+      throw new ConflictException(`Extension "${cleanExt}" is already assigned.`);
+    }
+
     const roleName = body.role || RoleName.AGENT;
     const role = await this.prisma.role.findUnique({ where: { name: roleName } });
     if (!role) throw new BadRequestException('Invalid role');
@@ -130,60 +159,62 @@ export class AgentsController {
     const passwordHash = await argon2.hash(body.password, { type: argon2.argon2id });
     const sipSecret = this.crypto.generateSipSecret(20);
 
-    const createdUser = await this.prisma.user.create({
-      data: {
-        companyId: user.companyId,
-        roleId: role.id,
-        employeeId: body.employeeId.trim(),
-        fullName: body.fullName.trim(),
-        email: body.email.toLowerCase().trim(),
-        mobileNumber: body.mobileNumber,
-        designation: body.designation,
-        passwordHash,
-      },
+    const agent = await this.prisma.$transaction(async (tx) => {
+      const createdUser = await tx.user.create({
+        data: {
+          companyId: user.companyId,
+          roleId: role.id,
+          employeeId: cleanEmployeeId,
+          fullName: body.fullName.trim(),
+          email: cleanEmail,
+          mobileNumber: body.mobileNumber,
+          designation: body.designation,
+          passwordHash,
+        },
+      });
+
+      const extension = await tx.extension.create({
+        data: {
+          companyId: user.companyId,
+          number: cleanExt,
+          displayName: body.fullName.trim(),
+          type: ExtensionType.AGENT,
+        },
+      });
+
+      await tx.sipEndpoint.create({
+        data: {
+          companyId: user.companyId,
+          extensionId: extension.id,
+          endpointName: cleanExt,
+          authUsername: cleanExt,
+          authPasswordEnc: this.crypto.encrypt(sipSecret),
+          webrtcEnabled: true,
+        },
+      });
+
+      return tx.agent.create({
+        data: {
+          companyId: user.companyId,
+          userId: createdUser.id,
+          departmentId: body.departmentId || null,
+          extensionId: extension.id,
+          reportingManagerId: body.reportingManagerId || null,
+          status: AgentStatus.OFFLINE,
+          sipRegistered: false,
+        },
+        include: { user: true, extension: true, department: true },
+      });
     });
 
-    const extension = await this.prisma.extension.create({
-      data: {
-        companyId: user.companyId,
-        number: body.extensionNumber,
-        displayName: body.fullName.trim(),
-        type: ExtensionType.AGENT,
-      },
-    });
-
-    await this.prisma.sipEndpoint.create({
-      data: {
-        companyId: user.companyId,
-        extensionId: extension.id,
-        endpointName: body.extensionNumber,
-        authUsername: body.extensionNumber,
-        authPasswordEnc: this.crypto.encrypt(sipSecret),
-        webrtcEnabled: true,
-      },
-    });
-
-    const agent = await this.prisma.agent.create({
-      data: {
-        companyId: user.companyId,
-        userId: createdUser.id,
-        departmentId: body.departmentId || null,
-        extensionId: extension.id,
-        reportingManagerId: body.reportingManagerId || null,
-        status: AgentStatus.OFFLINE,
-        sipRegistered: false,
-      },
-      include: { user: true, extension: true, department: true },
-    });
-
-    await this.provisioning.syncPjsipEndpoints();
+    await this.provisioning.syncPjsipEndpoints().catch(() => {});
     await this.audit.log({
       companyId: user.companyId,
       userId: user.userId,
       action: 'AGENT_PROVISIONED',
       resource: 'Agent',
       resourceId: agent.id,
-      metadata: { extensionNumber: body.extensionNumber },
+      metadata: { extensionNumber: cleanExt },
     });
 
     return agent;
