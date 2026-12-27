@@ -1,0 +1,851 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================================================
+// ENUMS
+// ==================================================
+
+enum CompanyStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum TelephonyMode {
+  INTERNAL_TESTING
+  PRODUCTION
+}
+
+enum RoleName {
+  SUPER_ADMIN
+  COMPANY_ADMIN
+  SUPERVISOR
+  AGENT
+}
+
+enum AgentStatus {
+  AVAILABLE
+  RINGING
+  ON_CALL
+  ON_HOLD
+  ACW
+  BREAK
+  OFFLINE
+}
+
+enum ExtensionType {
+  AGENT
+  CUSTOMER_TEST
+  IVR
+  QUEUE
+}
+
+enum QueueStrategy {
+  RINGALL
+  RRMEMORY
+  LEASTRECENT
+  FEWESTCALLS
+  RANDOM
+  LINEAR
+}
+
+enum CallDirection {
+  INBOUND
+  OUTBOUND
+  INTERNAL
+}
+
+enum CallStatus {
+  RINGING
+  WAITING
+  ANSWERED
+  COMPLETED
+  MISSED
+  ABANDONED
+  FAILED
+  BUSY
+  VOICEMAIL
+}
+
+enum TransferType {
+  BLIND
+  ATTENDED
+}
+
+enum IvrNodeType {
+  INCOMING_CALL
+  ANSWER_CALL
+  PLAY_WELCOME
+  LANGUAGE_SELECTION
+  KEYPAD_INPUT
+  DEPARTMENT_SELECTION
+  AGENT_EXTENSION
+  CALL_QUEUE
+  BUSINESS_HOURS
+  HOLIDAY_CONDITION
+  AUDIO_PLAYBACK
+  INVALID_INPUT
+  NO_INPUT_TIMEOUT
+  REPEAT_MENU
+  VOICEMAIL
+  CALL_DISCONNECT
+}
+
+// ==================================================
+// 1. COMPANIES
+// ==================================================
+model Company {
+  id                  String        @id @default(cuid())
+  name                String
+  slug                String        @unique
+  domain              String?
+  status              CompanyStatus @default(ACTIVE)
+  telephonyMode       TelephonyMode @default(INTERNAL_TESTING)
+  timezone            String        @default("Asia/Kolkata")
+  maxConcurrentCalls  Int           @default(50)
+  recordingEnabled    Boolean       @default(true)
+  recordingAnnounce   Boolean       @default(true)
+  recordingRetention  Int           @default(90) // days
+  outboundEnabled     Boolean       @default(false)
+  outboundSpendLimit  Decimal       @default(0) @db.Decimal(12, 2)
+  allowInternational  Boolean       @default(false)
+  allowPremiumRate    Boolean       @default(false)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  users               User[]
+  departments         Department[]
+  agents              Agent[]
+  extensions          Extension[]
+  sipEndpoints        SipEndpoint[]
+  sipTrunks           SipTrunk[]
+  phoneNumbers        PhoneNumber[]
+  inboundRoutes       InboundRoute[]
+  outboundRoutes      OutboundRoute[]
+  ivrFlows            IvrFlow[]
+  audioFiles          AudioFile[]
+  queues              Queue[]
+  calls               Call[]
+  callRecordings      CallRecording[]
+  callDispositions    CallDisposition[]
+  customers           Customer[]
+  customerNotes       CustomerNote[]
+  followUps           FollowUp[]
+  businessHours       BusinessHour[]
+  holidays            Holiday[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+  systemSettings      SystemSetting[]
+
+  @@map("companies")
+}
+
+// ==================================================
+// 2. ROLES & 3. PERMISSIONS
+// ==================================================
+model Role {
+  id          String       @id @default(cuid())
+  name        RoleName     @unique
+  description String?
+  permissions Permission[]
+  users       User[]
+  createdAt   DateTime     @default(now())
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  description String?
+  roles       Role[]
+  createdAt   DateTime @default(now())
+
+  @@map("permissions")
+}
+
+// ==================================================
+// 4. USERS
+// ==================================================
+model User {
+  id               String         @id @default(cuid())
+  companyId        String
+  company          Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  roleId           String
+  role             Role           @relation(fields: [roleId], references: [id])
+  employeeId       String
+  fullName         String
+  email            String
+  mobileNumber     String?
+  designation      String?
+  passwordHash     String
+  profileImageUrl  String?
+  isActive         Boolean        @default(true)
+  twoFactorEnabled Boolean        @default(false)
+  twoFactorSecret  String?
+  lastLoginAt      DateTime?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  agent            Agent?
+  sessions         AgentSession[]
+  notifications    Notification[]
+  auditLogs        AuditLog[]
+
+  @@unique([companyId, employeeId])
+  @@unique([companyId, email])
+  @@index([companyId, isActive])
+  @@map("users")
+}
+
+// ==================================================
+// 5. DEPARTMENTS
+// ==================================================
+model Department {
+  id                String   @id @default(cuid())
+  companyId         String
+  company           Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name              String
+  code              String
+  description       String?
+  recordingOverride Boolean? // null = inherit company setting
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  agents            Agent[]
+  queues            Queue[]
+  calls             Call[]
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("departments")
+}
+
+// ==================================================
+// 6. AGENTS
+// ==================================================
+model Agent {
+  id                 String               @id @default(cuid())
+  companyId          String
+  company            Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  userId             String               @unique
+  user               User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  departmentId       String?
+  department         Department?          @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  extensionId        String?              @unique
+  extension          Extension?           @relation(fields: [extensionId], references: [id], onDelete: SetNull)
+  reportingManagerId String?
+  reportingManager   Agent?               @relation("AgentManager", fields: [reportingManagerId], references: [id], onDelete: SetNull)
+  subordinates       Agent[]              @relation("AgentManager")
+  status             AgentStatus          @default(OFFLINE)
+  sipRegistered      Boolean              @default(false)
+  currentCallId      String?
+  lastStateChangeAt  DateTime             @default(now())
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  queueMemberships   QueueMember[]
+  statusHistory      AgentStatusHistory[]
+  calls              Call[]
+  transfersFrom      CallTransfer[]       @relation("TransferFromAgent")
+  assignedCustomers  Customer[]
+  customerNotes      CustomerNote[]
+  followUps          FollowUp[]
+
+  @@index([companyId, status])
+  @@index([companyId, departmentId])
+  @@map("agents")
+}
+
+// ==================================================
+// 7. EXTENSIONS & 8. SIP ENDPOINTS
+// ==================================================
+model Extension {
+  id          String        @id @default(cuid())
+  companyId   String
+  company     Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  number      String
+  displayName String
+  type        ExtensionType @default(AGENT)
+  isActive    Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  agent       Agent?
+  sipEndpoint SipEndpoint?
+
+  @@unique([companyId, number])
+  @@index([companyId, type])
+  @@map("extensions")
+}
+
+model SipEndpoint {
+  id               String    @id @default(cuid())
+  companyId        String
+  company          Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  extensionId      String    @unique
+  extension        Extension @relation(fields: [extensionId], references: [id], onDelete: Cascade)
+  endpointName     String    @unique
+  authUsername     String
+  authPasswordEnc  String    // AES-256-GCM encrypted
+  webrtcEnabled    Boolean   @default(true)
+  transport        String    @default("transport-wss")
+  codecs           String    @default("opus,ulaw,alaw")
+  context          String    @default("augnexis-internal")
+  contactStatus    String    @default("Unavailable")
+  registeredIp     String?
+  userAgent        String?
+  lastRegisteredAt DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([companyId])
+  @@map("sip_endpoints")
+}
+
+// ==================================================
+// 9. SIP TRUNKS, 10. PHONE NUMBERS, 11-12. ROUTES
+// ==================================================
+model SipTrunk {
+  id                  String          @id @default(cuid())
+  companyId           String
+  company             Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  providerName        String
+  trunkName           String
+  sipServer           String
+  port                Int             @default(5060)
+  transport           String          @default("udp")
+  authMethod          String          @default("USERPASS") // USERPASS | IP_AUTH
+  username            String?
+  passwordEnc         String?         // AES-256-GCM encrypted
+  allowedProviderIps  String[]        @default([])
+  channelLimit        Int             @default(10)
+  codecs              String          @default("ulaw,alaw,g729")
+  isActive            Boolean         @default(false)
+  healthStatus        String          @default("UNKNOWN") // HEALTHY | DEGRADED | UNREACHABLE | UNKNOWN
+  lastHealthCheckAt   DateTime?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  phoneNumbers        PhoneNumber[]
+  outboundRoutes      OutboundRoute[]
+
+  @@unique([companyId, trunkName])
+  @@index([companyId])
+  @@map("sip_trunks")
+}
+
+model PhoneNumber {
+  id            String         @id @default(cuid())
+  companyId     String
+  company       Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sipTrunkId    String?
+  sipTrunk      SipTrunk?      @relation(fields: [sipTrunkId], references: [id], onDelete: SetNull)
+  number        String
+  friendlyName  String?
+  countryCode   String         @default("+91")
+  isInternal    Boolean        @default(false)
+  isActive      Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  inboundRoutes InboundRoute[]
+
+  @@unique([companyId, number])
+  @@map("phone_numbers")
+}
+
+model InboundRoute {
+  id              String       @id @default(cuid())
+  companyId       String
+  company         Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  phoneNumberId   String?
+  phoneNumber     PhoneNumber? @relation(fields: [phoneNumberId], references: [id], onDelete: SetNull)
+  name            String
+  didPattern      String
+  destinationType String       // IVR | QUEUE | EXTENSION | VOICEMAIL
+  destinationId   String
+  priority        Int          @default(1)
+  isActive        Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([companyId, didPattern])
+  @@map("inbound_routes")
+}
+
+model OutboundRoute {
+  id               String   @id @default(cuid())
+  companyId        String
+  company          Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sipTrunkId       String
+  sipTrunk         SipTrunk @relation(fields: [sipTrunkId], references: [id], onDelete: Cascade)
+  name             String
+  dialPrefix       String
+  callerIdNumber   String
+  callerIdName     String?
+  isActive         Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([companyId])
+  @@map("outbound_routes")
+}
+
+// ==================================================
+// 13-17. VISUAL IVR & AUDIO FILES
+// ==================================================
+model IvrFlow {
+  id              String          @id @default(cuid())
+  companyId       String
+  company         Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  extensionNumber String          // e.g. "1000"
+  isPublished     Boolean         @default(false)
+  activeVersion   Int             @default(1)
+  timeoutSec      Int             @default(10)
+  maxRetries      Int             @default(3)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  nodes           IvrNode[]
+  connections     IvrConnection[]
+  versions        IvrVersion[]
+
+  @@unique([companyId, extensionNumber])
+  @@index([companyId])
+  @@map("ivr_flows")
+}
+
+model IvrNode {
+  id        String      @id @default(cuid())
+  ivrFlowId String
+  ivrFlow   IvrFlow     @relation(fields: [ivrFlowId], references: [id], onDelete: Cascade)
+  nodeKey   String      // React Flow node id
+  type      IvrNodeType
+  label     String
+  positionX Float
+  positionY Float
+  config    Json        @default("{}")
+  createdAt DateTime    @default(now())
+
+  @@unique([ivrFlowId, nodeKey])
+  @@map("ivr_nodes")
+}
+
+model IvrConnection {
+  id           String   @id @default(cuid())
+  ivrFlowId    String
+  ivrFlow      IvrFlow  @relation(fields: [ivrFlowId], references: [id], onDelete: Cascade)
+  edgeKey      String
+  sourceNode   String
+  targetNode   String
+  sourceHandle String?  // e.g., "digit-1", "timeout", "invalid", "open", "closed"
+  label        String?
+  createdAt    DateTime @default(now())
+
+  @@unique([ivrFlowId, edgeKey])
+  @@map("ivr_connections")
+}
+
+model IvrVersion {
+  id               String   @id @default(cuid())
+  ivrFlowId        String
+  ivrFlow          IvrFlow  @relation(fields: [ivrFlowId], references: [id], onDelete: Cascade)
+  versionNumber    Int
+  nodesSnapshot    Json
+  edgesSnapshot    Json
+  compiledDialplan String   @db.Text
+  publishedBy      String?
+  createdAt        DateTime @default(now())
+
+  @@unique([ivrFlowId, versionNumber])
+  @@map("ivr_versions")
+}
+
+model AudioFile {
+  id                String   @id @default(cuid())
+  companyId         String
+  company           Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name              String
+  originalFileName  String
+  mimeType          String
+  originalPath      String
+  asteriskSoundPath String   // converted 8kHz mono WAV path without extension
+  durationSec       Float?
+  fileSizeBytes     Int
+  createdAt         DateTime @default(now())
+
+  @@index([companyId])
+  @@map("audio_files")
+}
+
+// ==================================================
+// 18. QUEUES & 19. QUEUE MEMBERS
+// ==================================================
+model Queue {
+  id                  String        @id @default(cuid())
+  companyId           String
+  company             Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  departmentId        String?
+  department          Department?   @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  name                String
+  asteriskQueueName   String        @unique
+  strategy            QueueStrategy @default(RINGALL)
+  ringTimeout         Int           @default(25)
+  maxWaitTime         Int           @default(300)
+  maxQueueSize        Int           @default(50)
+  retryInterval       Int           @default(5)
+  wrapUpTime          Int           @default(15)
+  overflowDestination String?
+  mohClass            String        @default("default")
+  announcePosition    Boolean       @default(true)
+  callbackEnabled     Boolean       @default(false)
+  priority            Int           @default(1)
+  skipBusyAgents      Boolean       @default(true)
+  isActive            Boolean       @default(true)
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  members             QueueMember[]
+  calls               Call[]
+
+  @@index([companyId])
+  @@map("queues")
+}
+
+model QueueMember {
+  id          String   @id @default(cuid())
+  queueId     String
+  queue       Queue    @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  agentId     String
+  agent       Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  penalty     Int      @default(0)
+  paused      Boolean  @default(false)
+  pauseReason String?
+  createdAt   DateTime @default(now())
+
+  @@unique([queueId, agentId])
+  @@map("queue_members")
+}
+
+// ==================================================
+// 20. AGENT SESSIONS & 21. AGENT STATUS HISTORY
+// ==================================================
+model AgentSession {
+  id               String    @id @default(cuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokenHash String
+  deviceName       String?
+  userAgent        String?
+  ipAddress        String?
+  isRevoked        Boolean   @default(false)
+  expiresAt        DateTime
+  createdAt        DateTime  @default(now())
+  lastActiveAt     DateTime  @default(now())
+  endedAt          DateTime?
+
+  @@index([userId, isRevoked])
+  @@map("agent_sessions")
+}
+
+model AgentStatusHistory {
+  id          String      @id @default(cuid())
+  agentId     String
+  agent       Agent       @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  fromStatus  AgentStatus
+  toStatus    AgentStatus
+  reason      String?
+  durationSec Int?
+  changedAt   DateTime    @default(now())
+
+  @@index([agentId, changedAt])
+  @@map("agent_status_history")
+}
+
+// ==================================================
+// 22-27. CALLS, LEGS, EVENTS, RECORDINGS, TRANSFERS, DISPOSITIONS
+// ==================================================
+model Call {
+  id                String           @id @default(cuid())
+  companyId         String
+  company           Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  uniqueId          String           @unique
+  linkedId          String           @unique
+  callerNumber      String
+  destinationNumber String
+  direction         CallDirection    @default(INBOUND)
+  status            CallStatus       @default(RINGING)
+  agentId           String?
+  agent             Agent?           @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  extensionNumber   String?
+  departmentId      String?
+  department        Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  queueId           String?
+  queue             Queue?           @relation(fields: [queueId], references: [id], onDelete: SetNull)
+  customerId        String?
+  customer          Customer?        @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  dispositionId     String?
+  disposition       CallDisposition? @relation(fields: [dispositionId], references: [id], onDelete: SetNull)
+  startTime         DateTime         @default(now())
+  answerTime        DateTime?
+  endTime           DateTime?
+  ringDuration      Int              @default(0)
+  talkDuration      Int              @default(0)
+  waitDuration      Int              @default(0)
+  holdDuration      Int              @default(0)
+  hangupReason      String?
+  ivrSelection      String?
+  notes             String?          @db.Text
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  legs              CallLeg[]
+  events            CallEvent[]
+  recordings        CallRecording[]
+  transfers         CallTransfer[]
+
+  @@index([companyId, startTime])
+  @@index([companyId, status])
+  @@index([companyId, callerNumber])
+  @@index([companyId, agentId])
+  @@map("calls")
+}
+
+model CallLeg {
+  id          String    @id @default(cuid())
+  callId      String
+  call        Call      @relation(fields: [callId], references: [id], onDelete: Cascade)
+  uniqueId    String    @unique
+  channel     String
+  extension   String?
+  legType     String    // CALLER | AGENT_DIAL | TRANSFER | TRUNK
+  startTime   DateTime  @default(now())
+  answerTime  DateTime?
+  endTime     DateTime?
+  disposition String?
+
+  @@index([callId])
+  @@map("call_legs")
+}
+
+model CallEvent {
+  id        String   @id @default(cuid())
+  callId    String
+  call      Call     @relation(fields: [callId], references: [id], onDelete: Cascade)
+  eventType String
+  payload   Json
+  timestamp DateTime @default(now())
+
+  @@index([callId, timestamp])
+  @@map("call_events")
+}
+
+model CallRecording {
+  id             String    @id @default(cuid())
+  companyId      String
+  company        Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  callId         String
+  call           Call      @relation(fields: [callId], references: [id], onDelete: Cascade)
+  filePath       String
+  fileSizeBytes  Int       @default(0)
+  durationSec    Int       @default(0)
+  format         String    @default("wav")
+  retentionUntil DateTime
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([retentionUntil])
+  @@map("call_recordings")
+}
+
+model CallTransfer {
+  id            String       @id @default(cuid())
+  callId        String
+  call          Call         @relation(fields: [callId], references: [id], onDelete: Cascade)
+  fromAgentId   String?
+  fromAgent     Agent?       @relation("TransferFromAgent", fields: [fromAgentId], references: [id], onDelete: SetNull)
+  toExtension   String
+  transferType  TransferType
+  status        String       @default("COMPLETED")
+  transferredAt DateTime     @default(now())
+
+  @@index([callId])
+  @@map("call_transfers")
+}
+
+model CallDisposition {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  color     String   @default("#10b981")
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  calls     Call[]
+
+  @@unique([companyId, name])
+  @@map("call_dispositions")
+}
+
+// ==================================================
+// 28-30. CRM: CUSTOMERS, NOTES, FOLLOW-UPS
+// ==================================================
+model Customer {
+  id                String         @id @default(cuid())
+  companyId         String
+  company           Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name              String
+  mobileNumber      String
+  email             String?
+  customerCompany   String?
+  address           String?
+  tags              String[]       @default([])
+  status            String         @default("ACTIVE")
+  assignedAgentId   String?
+  assignedAgent     Agent?         @relation(fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  lastInteractionAt DateTime?
+  totalCalls        Int            @default(0)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  calls             Call[]
+  notes             CustomerNote[]
+  followUps         FollowUp[]
+
+  @@unique([companyId, mobileNumber])
+  @@index([companyId, name])
+  @@map("customers")
+}
+
+model CustomerNote {
+  id         String   @id @default(cuid())
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  agentId    String?
+  agent      Agent?   @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  callId     String?
+  content    String   @db.Text
+  createdAt  DateTime @default(now())
+
+  @@index([customerId, createdAt])
+  @@map("customer_notes")
+}
+
+model FollowUp {
+  id          String    @id @default(cuid())
+  companyId   String
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customerId  String
+  customer    Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  agentId     String?
+  agent       Agent?    @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  dueAt       DateTime
+  notes       String?
+  isCompleted Boolean   @default(false)
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([companyId, dueAt, isCompleted])
+  @@map("follow_ups")
+}
+
+// ==================================================
+// 31-35. BUSINESS HOURS, HOLIDAYS, NOTIFICATIONS, AUDIT, SETTINGS
+// ==================================================
+model BusinessHour {
+  id               String   @id @default(cuid())
+  companyId        String
+  company          Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  dayOfWeek        Int      // 0 = Sunday .. 6 = Saturday
+  isOpen           Boolean  @default(true)
+  openTime         String   @default("09:00")
+  closeTime        String   @default("18:00")
+  lunchStart       String?  @default("13:00")
+  lunchEnd         String?  @default("14:00")
+  timezone         String   @default("Asia/Kolkata")
+  afterHoursAction String   @default("ANNOUNCEMENT") // ANNOUNCEMENT | VOICEMAIL | EMERGENCY
+  afterHoursTarget String?
+  emergencyTarget  String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([companyId, dayOfWeek])
+  @@map("business_hours")
+}
+
+model Holiday {
+  id            String   @id @default(cuid())
+  companyId     String
+  company       Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name          String
+  date          DateTime @db.Date
+  isRecurring   Boolean  @default(false)
+  routingAction String   @default("ANNOUNCEMENT")
+  routingTarget String?
+  createdAt     DateTime @default(now())
+
+  @@index([companyId, date])
+  @@map("holidays")
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   @default("INFO") // INFO | WARNING | CALL | ALERT
+  isRead    Boolean  @default(false)
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([companyId, userId, isRead])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  companyId  String?
+  company    Company? @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String
+  resource   String
+  resourceId String?
+  ipAddress  String?
+  userAgent  String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  id        String   @id @default(cuid())
+  companyId String?
+  company   Company? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  key       String
+  value     String   @db.Text
+  isSecret  Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, key])
+  @@map("system_settings")
+}

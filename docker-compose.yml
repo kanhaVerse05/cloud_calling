@@ -1,0 +1,173 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: augnexis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-augnexis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-augnexis_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-augnexis_connect}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - augnexis_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-augnexis} -d ${POSTGRES_DB:-augnexis_connect}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: augnexis-redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD:-augnexis_redis_pass} --appendonly yes
+    volumes:
+      - redis_data:/data
+    networks:
+      - augnexis_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-augnexis_redis_pass}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  asterisk:
+    build:
+      context: ./infra/asterisk
+      dockerfile: Dockerfile
+    container_name: augnexis-asterisk
+    restart: unless-stopped
+    environment:
+      PUBLIC_IP: ${PUBLIC_IP:-127.0.0.1}
+      DOMAIN: ${DOMAIN:-localhost}
+      AMI_USERNAME: ${AMI_USERNAME:-augnexis_ami}
+      AMI_PASSWORD: ${AMI_PASSWORD:-augnexis_ami_secret}
+      ARI_USERNAME: ${ARI_USERNAME:-augnexis_ari}
+      ARI_PASSWORD: ${ARI_PASSWORD:-augnexis_ari_secret}
+      RTP_PORT_START: ${RTP_PORT_START:-10000}
+      RTP_PORT_END: ${RTP_PORT_END:-20000}
+    ports:
+      # Direct SIP & RTP media ports (must bypass HTTP reverse proxy)
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+      - "5061:5061/tcp"
+      - "8089:8089/tcp"
+      - "10000-10200:10000-10200/udp"
+    volumes:
+      - asterisk_generated:/etc/asterisk/generated
+      - recordings_data:/var/spool/asterisk/monitor
+      - sounds_data:/var/lib/asterisk/sounds/custom
+      - ./infra/nginx/ssl:/etc/asterisk/keys:ro
+    networks:
+      - augnexis_internal
+    # AMI (5038) and ARI (8088) are intentionally NOT published to the host/public internet
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: augnexis-coturn
+    restart: unless-stopped
+    command:
+      - -c
+      - /etc/coturn/turnserver.conf
+      - --external-ip=${PUBLIC_IP:-127.0.0.1}
+      - --realm=${TURN_REALM:-connect.augnexis.local}
+      - --user=${TURN_USERNAME:-augnexis_turn}:${TURN_PASSWORD:-augnexis_turn_secret}
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/tcp"
+      - "49152-49252:49152-49252/udp"
+    volumes:
+      - ./infra/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    networks:
+      - augnexis_internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: augnexis-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      asterisk:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      BACKEND_PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-augnexis}:${POSTGRES_PASSWORD:-augnexis_dev_pass}@postgres:5432/${POSTGRES_DB:-augnexis_connect}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-augnexis_redis_pass}
+      ASTERISK_HOST: asterisk
+      AMI_PORT: 5038
+      AMI_USERNAME: ${AMI_USERNAME:-augnexis_ami}
+      AMI_PASSWORD: ${AMI_PASSWORD:-augnexis_ami_secret}
+      ARI_PORT: 8088
+      ARI_USERNAME: ${ARI_USERNAME:-augnexis_ari}
+      ARI_PASSWORD: ${ARI_PASSWORD:-augnexis_ari_secret}
+      ASTERISK_CONFIG_DIR: /etc/asterisk/generated
+      ASTERISK_RECORDINGS_DIR: /var/spool/asterisk/monitor
+      ASTERISK_SOUNDS_DIR: /var/lib/asterisk/sounds/custom
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://localhost}
+    volumes:
+      - asterisk_generated:/etc/asterisk/generated
+      - recordings_data:/var/spool/asterisk/monitor
+      - sounds_data:/var/lib/asterisk/sounds/custom
+    networks:
+      - augnexis_internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api/v1}
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-}
+        NEXT_PUBLIC_SIP_WSS_URL: ${NEXT_PUBLIC_SIP_WSS_URL:-wss://localhost/ws}
+        NEXT_PUBLIC_SIP_DOMAIN: ${NEXT_PUBLIC_SIP_DOMAIN:-localhost}
+        NEXT_PUBLIC_STUN_URL: ${NEXT_PUBLIC_STUN_URL:-stun:localhost:3478}
+        NEXT_PUBLIC_TURN_URL: ${NEXT_PUBLIC_TURN_URL:-turn:localhost:3478}
+        NEXT_PUBLIC_TURN_USERNAME: ${NEXT_PUBLIC_TURN_USERNAME:-augnexis_turn}
+        NEXT_PUBLIC_TURN_PASSWORD: ${NEXT_PUBLIC_TURN_PASSWORD:-augnexis_turn_secret}
+    container_name: augnexis-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    networks:
+      - augnexis_internal
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: augnexis-nginx
+    restart: unless-stopped
+    depends_on:
+      - frontend
+      - backend
+      - asterisk
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/ssl:/etc/nginx/ssl:ro
+    networks:
+      - augnexis_internal
+
+networks:
+  augnexis_internal:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  asterisk_generated:
+  recordings_data:
+  sounds_data:

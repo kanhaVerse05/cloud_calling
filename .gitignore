@@ -1,0 +1,17 @@
+node_modules/
+.next/
+dist/
+build/
+.env
+.env.local
+.env.production
+*.log
+storage/recordings/*
+!storage/recordings/.gitkeep
+storage/sounds/uploads/*
+!storage/sounds/uploads/.gitkeep
+infra/nginx/ssl/*.pem
+infra/nginx/ssl/*.key
+infra/nginx/ssl/*.crt
+.DS_Store
+Thumbs.db

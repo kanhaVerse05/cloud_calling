@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: augnexis-cloud-connect-api
+    runtime: node
+    plan: free
+    rootDir: backend
+    buildCommand: npm ci && npx prisma generate && npm run build
+    startCommand: npx prisma migrate deploy && node dist/main.js
+    healthCheckPath: /api/v1/telephony/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: BACKEND_PORT
+        value: "10000"
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      - key: ASTERISK_HOST
+        value: 127.0.0.1
+      - key: AMI_PORT
+        value: "5038"
+      - key: AMI_USERNAME
+        value: augnexis_ami
+      - key: AMI_PASSWORD
+        sync: false
+      - key: ARI_PORT
+        value: "8088"
+      - key: ARI_USERNAME
+        value: augnexis_ari
+      - key: ARI_PASSWORD
+        sync: false
